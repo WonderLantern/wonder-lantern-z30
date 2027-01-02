@@ -37,7 +37,7 @@ struct call {
     const u8 *ctx;       /* capture context (r4 of the step family) */
     u32 site;            /* return address of the encode call (site + 5) */
     u32 *state;          /* this page's words in the extension menu state */
-    const u8 *data;      /* host.film_grain.data_blob() */
+    const u8 *data;      /* host.film_grain.payload_data() */
     /* features/photo/parallel.py par_for, 0 without it: runs fn(arg, begin, end, who) over
      * [0, count) in chunks of step on both cores (who 0 = this task, 1 = the worker task). */
     u32 (*par_for)(void (*fn)(void *, u32, u32, u32), void *arg, u32 count, u32 step);
@@ -94,67 +94,102 @@ static inline __attribute__((always_inline)) u32 hash32(u32 v)
     return v ^ (v >> 16);
 }
 
-/* Bytes 1 and 3 as halfwords (gcc does not fold the rotation into UXTB16). */
-static inline __attribute__((always_inline)) u32 uxtb16_ror8(u32 v)
-{
-    u32 r;
-    __asm__("uxtb16 %0, %1, ror #8" : "=r"(r) : "r"(v));
-    return r;
-}
-
-/* Four luma bytes v, four field levels n (0..63, 32 = zero): each byte gets
- * ((n * step + 8) >> 4) - 2 * step, saturated. The products are scaled by 16 more so that both
- * lane pairs land on byte boundaries (63 * 20 * 16 + 128 stays below 65536). */
+/* SXTB16 makes a packed signed pair 4*(lo + hi*65536), with the sign extension
+ * already compensated by the table generator. Multiply by 4*step and round. A
+ * borrow from the low lane can only change the high lane's low nibble (8 to 7).
+ * The upper byte of each halfword is exactly ((level-32)*step + 8) >> 4. */
 static inline __attribute__((always_inline)) u32 grain_word(u32 v, u32 n, const u8 *lut)
 {
-    u32 step = lut[__usad8(v, 0u)], step16 = step << 4;
-    u32 even = __uxtb16(n) * step16 + 0x00800080u;
-    u32 odd = uxtb16_ror8(n) * step16 + 0x00800080u;
-    u32 delta = __usub8(uxtb16_ror8(even) | (odd & 0xFF00FF00u), step * 0x02020202u);
+    u32 scale = lut[__usad8(v, 0u)];
+    u32 even = (u32)__sxtb16(n) * scale + 0x00880088u;
+    u32 odd = (u32)__sxtb16(n >> 8) * scale + 0x00880088u;
+    u32 delta = __uxtb16(even >> 8) | (odd & 0xFF00FF00u);
     return (u32)__qadd8((int)(v ^ 0x80808080u), (int)delta) ^ 0x80808080u;
 }
 
-/* groups x eight words in place, the bytes of grain_word. The offset is folded into the products:
- * each halfword is 16 * step * (n - 32) + 0x88, whose high byte is the delta. The products are
- * multiples of 16, so the low byte is 8 mod 16 and the +-1 a neighbouring lane's borrow or carry
- * leaks in never reaches the high byte. */
+/* Two independent words in flight. USUB8 sets GE=1010 once; neither USAD8 nor
+ * QADD8 changes it. SEL merges the odd and even product bytes without a mask.
+ * runs = (words before wrap << 8) - words after wrap. Both lengths are
+ * multiples of eight and at most 64. Wrapping the field inside the loop
+ * saves a second call and a second save/restore of nine registers. */
 static __attribute__((naked, noinline)) void grain_groups(
     u32 *p __attribute__((unused)), const u32 *noise __attribute__((unused)),
-    const u8 *lut __attribute__((unused)), u32 groups __attribute__((unused)))
+    const u8 *lut __attribute__((unused)), u32 runs __attribute__((unused)))
 {
-#define GRAIN_WORD(v, n) \
-        "usad8 r7, " v ", r6\n\t" \
-        "eor " v ", " v ", #0x80808080\n\t" \
-        "uxtb16 r12, " n ", ror #8\n\t" \
-        "ldrb r7, [r2, r7]\n\t" \
-        "uxtb16 " n ", " n "\n\t" \
-        "mls lr, r7, r4, r5\n\t" \
-        "lsl r7, r7, #4\n\t" \
-        "mla " n ", " n ", r7, lr\n\t" \
-        "mla r12, r12, r7, lr\n\t" \
-        "uxtb16 " n ", " n ", ror #8\n\t" \
-        "and r12, r12, #0xFF00FF00\n\t" \
-        "orr " n ", " n ", r12\n\t" \
-        "qadd8 " v ", " v ", " n "\n\t" \
-        "eor " v ", " v ", #0x80808080\n\t"
     __asm__ volatile (
         "push {r4-r11, lr}\n\t"
-        "mov r4, #0x02000200\n\t"
+        "mov r4, #0x00ff00ff\n\t"
         "mov r5, #0x00880088\n\t"
-        "mov r6, #0\n"
+        "mov r6, #0\n\t"
+        "usub8 r4, r6, r4\n"
         "1: pld [r0, #160]\n\t"
-        "pld [r1, #256]\n\t"           /* the next image row reads the next field row */
+        "pld [r1, #256]\n\t"
         ".rept 4\n\t"
         "ldrd r8, r9, [r0]\n\t"
         "ldrd r10, r11, [r1], #8\n\t"
-        GRAIN_WORD("r8", "r10")
-        GRAIN_WORD("r9", "r11")
+        "usad8 r4, r8, r6\n\t"
+        "usad8 r7, r9, r6\n\t"
+        "ldrb r4, [r2, r4]\n\t"
+        "ldrb r7, [r2, r7]\n\t"
+        "sxtb16 r12, r10, ror #8\n\t"
+        "sxtb16 r10, r10\n\t"
+        "mla r10, r10, r4, r5\n\t"
+        "sxtb16 lr, r11, ror #8\n\t"
+        "mla r12, r12, r4, r5\n\t"
+        "sxtb16 r11, r11\n\t"
+        "mla r11, r11, r7, r5\n\t"
+        "ror r10, r10, #8\n\t"
+        "mla lr, lr, r7, r5\n\t"
+        "eor r8, r8, #0x80808080\n\t"
+        "sel r10, r12, r10\n\t"
+        "ror r11, r11, #8\n\t"
+        "qadd8 r8, r8, r10\n\t"
+        "sel r11, lr, r11\n\t"
+        "eor r9, r9, #0x80808080\n\t"
+        "eor r8, r8, #0x80808080\n\t"
+        "qadd8 r9, r9, r11\n\t"
+        "eor r9, r9, #0x80808080\n\t"
         "strd r8, r9, [r0], #8\n\t"
         ".endr\n\t"
-        "subs r3, r3, #1\n\t"
-        "bne 1b\n\t"
-        "pop {r4-r11, pc}");
-#undef GRAIN_WORD
+        "subs r3, r3, #2048\n\t"
+        "bgt 1b\n\t"
+        "beq 2f\n\t"
+        "rsb r3, r3, #0\n\t"
+        "lsl r3, r3, #8\n\t"
+        "sub r1, r1, #256\n\t"
+        "b 1b\n"
+        "2: pop {r4-r11, pc}");
+}
+
+/* In cached strips the phase and both horizontal wrap points are the
+ * same on adjacent rows. Walk each 256-pixel region down the strip so
+ * the field prefetch lands on the next iteration. Bound each tile to
+ * 4 KiB of luma + 4 KiB of field. Aligned 16-row bands never cross a
+ * 256-row phase change. Keep the original order for uncached bursts. */
+static void grain_cached(u8 *base, u32 pitch, u32 first, u32 end, u32 y0, u32 y1,
+                         u32 seed, const u8 *field, const u8 *lut)
+{
+    while (y0 < y1) {
+        u32 stop = (y0 | 15u) + 1u;
+        if (stop > y1) stop = y1;
+        u32 band = seed ^ ((y0 >> 8) * SEED_ROW);
+        for (u32 x = first; x < end;) {
+            u32 start = x & ~63u, phase = hash32(band ^ (start * SEED_COLUMN));
+            u32 count = start + 64u - x;
+            if (count > end - x) count = end - x;
+            u32 off = (x + (phase & 56u)) & 63u;
+            u32 left = count < 64u - off ? count : 64u - off;
+            u32 runs = (left << 8) - (count - left);
+            u8 *p = base + 4u * (x - first);
+            for (u32 y = y0; y < stop; ++y, p += pitch) {
+                const u32 *tile = (const u32 *)(field + (((y + (phase >> 8)) & 255u) << 8));
+                grain_groups((u32 *)p, tile + off, lut, runs);
+            }
+            x += count;
+        }
+        base += (stop - y0) * pitch;
+        y0 = stop;
+    }
 }
 
 /* Words [first, words) of rows [y0, y1) of the plane at luma (first is a multiple of 8): each
@@ -188,7 +223,7 @@ static inline __attribute__((always_inline)) void grain_rows(
                     u32 run = 64u - (x & 63u), wrap = 64u - ((x + offset) & 63u), left = (words - x) & ~7u;
                     if (wrap < run) run = wrap;
                     if (left < run) run = left;
-                    grain_groups(p, noise, lut, run >> 3);
+                    grain_groups(p, noise, lut, run << 8);
                     x += run - 8u;
                     continue;
                 }
@@ -196,7 +231,7 @@ static inline __attribute__((always_inline)) void grain_rows(
                  * 309 ms word by word for 512 rows, 41 ms with LDM/STM). */
                 __asm__ volatile ("ldmia %0, {r2-r8, r12}\n\tstmia %1, {r2-r8, r12}"
                                   :: "r"(p), "r"(block) : "r2", "r3", "r4", "r5", "r6", "r7", "r8", "r12", "memory");
-                grain_groups(block, noise, lut, 1u);
+                grain_groups(block, noise, lut, 8u << 8);
                 __asm__ volatile ("ldmia %1, {r2-r8, r12}\n\tstmia %0, {r2-r8, r12}"
                                   :: "r"(p), "r"(block) : "r2", "r3", "r4", "r5", "r6", "r7", "r8", "r12", "memory");
             } else {
@@ -231,7 +266,9 @@ static void grain_stage(void *arg, const struct strip *s, u32 who)
     u8 *luma = s->y - s->y0 * s->ys - s->x0;
     u32 first = s->x0 >> 2, end = (s->x0 + s->width) >> 2;
     if (end > j->words) end = j->words;
-    if (s->cached)
+    if (s->cached && !((first | end) & 7u))
+        grain_cached(s->y, s->ys, first, end, s->y0, s->y0 + s->rows, j->seed, j->field, j->lut);
+    else if (s->cached)
         grain_rows(luma, s->ys, first, end, s->y0, s->y0 + s->rows, j->seed, j->field, j->lut, 0u, 1u);
     else
         grain_rows(luma, s->ys, first, end, s->y0, s->y0 + s->rows, j->seed, j->field, j->lut, 0u, 0u);

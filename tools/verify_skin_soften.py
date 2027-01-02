@@ -272,6 +272,7 @@ def main():
         h.set_subjects(gw, gh, entries)
         got = h.run_shot(src, w, ht, pitch)
         assert got == bytes(ref), f'Mismatch at level={level}'
+        assert struct.unpack('<II', h.u.mem_read(h.state_addr + 36, 8)) == (done_ref, chg_ref)
         assert h.pool_allocs == h.pool_frees, 'Pool leak!'
         if level == 1:
             assert len(h.cache_calls) > 0

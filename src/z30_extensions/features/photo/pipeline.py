@@ -38,9 +38,11 @@ and grain) over an image of
 MAIN_ROWS rows or more, not through the per-core buffers (they hold PIPE_ROWS rows), goes in
 PIPE_ROWS_TALL-row strips: fewer, larger tasks, and the LUT's 2D tiles reuse more table lines.
 Several luma-only stages (soft focus and grain without the LUT) go in PIPE_ROWS_LUMA-row strips:
-8 rows of a main image are 44 KiB, so each stage would miss every line again.
+8 rows of a main image are 44 KiB, so each stage would miss every line again. Each core claims
+LUMA_CLAIM_ROWS rows at once but finishes every stage on a pair before moving to the next.
 For eligible full-size NV16 LUT passes (every stage also sets FLAG_RECT), rect1 instead divides each 64 rows into three
 rectangles. In that case A_STRIP is a step of one task, not a height in rows.
+Keep all 64 rows together even with grain and soft focus. Shorter bands cost LUT locality on Z30.
 """
 
 from ...assembly import assemble, constant as c, invoke as n
@@ -79,6 +81,7 @@ MAX_HOOKS = 8
 PIPE_ROWS = 8
 PIPE_ROWS_TALL = 32
 PIPE_ROWS_LUMA = 2      # several luma-only stages: 11 KiB a strip stays in the 32 KiB L1 between them
+LUMA_CLAIM_ROWS = 16    # groups of complete strips, also a multiple of PIPE_ROWS for alias alignment
 # #82: 1 = rect1, 0 = strips only, 2 = experimental two-row loop.
 LUT_RECT_ROWS_PER_LOOP = 1
 FLAG_RECT = 8           # stage flag: the stage also takes rectangles (S_X0, S_W, any S_ROWS)
@@ -233,6 +236,8 @@ def _strip_asm():
 
 def pipe_asm(get, state_offset, table, par_for, buffered=BUFFERED, chain_stack=None):
     """Entry table: +0 chain_run, +4 pipe_stage, +8 pipe_runner; then the code."""
+    if LUMA_CLAIM_ROWS < PIPE_ROWS_LUMA or LUMA_CLAIM_ROWS % PIPE_ROWS_LUMA:
+        raise ValueError('Luma claims must contain whole strips')
     state = state_offset + PIPE_OFFSET
     if chain_stack is None:
         chain_stack = CHAIN_STACK_ENABLED
@@ -353,6 +358,7 @@ def pipe_asm(get, state_offset, table, par_for, buffered=BUFFERED, chain_stack=N
         f'cmp r2,#{MAIN_ROWS};it hs;movhs r3,#{PIPE_ROWS_TALL};'
         + (_rect_dispatch() if LUT_RECT_ROWS_PER_LOOP else '') +
         f'pr_rows:str r3,[r7,#{A_STRIP}];adr.w r0,pipe_strip;adds r0,#1;mov r1,r7;'
+        f'cmp r3,#{PIPE_ROWS_LUMA};it eq;moveq r3,#{LUMA_CLAIM_ROWS};'
         f'{n(par_for)}'
         f'str r0,[r7,#{A_RESULT}];'
         f'ldrh r0,[r8,#12];cmp r0,#{MAIN_ROWS};blo pr_keep;'

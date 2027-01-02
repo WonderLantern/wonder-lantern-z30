@@ -7,7 +7,7 @@
 Port of the Wonder Lantern Z5 FILM feature (A52, MIT): FUJI400 and HP5 grain,
 strength 1..6, chosen on the FILM page (film_grain_ui.py). The pixel work is
 the C payload modules/film_grain (film_grain_payload.py); its tables are
-host.film_grain.data_blob(), computed here at build time.
+host.film_grain.payload_data(), computed here at build time.
 
 The gate is the stock JPEG encode gateway 0x10096EE6 that the date stamp also
 uses, and only its five capture-context call sites. With date-stamp in the
@@ -184,7 +184,7 @@ def add(plan, stamp=False):
     for site in date_stamp.CALL_SITES:
         if plan.image.read(site, 4) != date_stamp._thumb_bl(site, date_stamp.ENCODE_GATEWAY):
             raise ValueError(f'Unexpected stock encode call at {site:#x}')
-    data = plan.alloc(host.data_blob())
+    data = plan.alloc(host.payload_data())
     code = plan.alloc(CODE)
     hook = plan.alloc(bytes(HOOK_BYTES))
     plan.put(hook, assemble(_hook(get, control['state_offset'], data, code, parallel.ensure(plan), pipeline.ensure(plan),

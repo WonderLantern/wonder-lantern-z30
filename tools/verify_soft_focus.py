@@ -333,6 +333,24 @@ def main():
         assert h.pool_allocs == h.pool_frees, 'Pool leak detected!'
     print('[PASS] pipeline strips (reverse order, both who) byte-exact parity')
 
+    # Include the 4/8-pixel preview reductions and 16/32-pixel main image
+    # cells, with incomplete cells, pitch padding and both gradients.
+    for w in (640, 644, 1212, 1620, 2420, 4836):
+        ht, pitch = 16, (w + 63) & ~63
+        src = bytearray(rng.randbytes(ht * pitch))
+        for x in range(0, w, 512):
+            for y in range(ht):
+                start = y * pitch + x
+                length = min(128, w - x)
+                src[start:start + length] = bytes([255 if x & 512 else 0]) * length
+        for style in (host.STYLE_WHITE, host.STYLE_BLACK):
+            for level in range(3):
+                ref = bytearray(src)
+                host.soft_plane(ref, w, ht, pitch, style, level)
+                h.set_mode(style, level)
+                assert h.run_shot(src, w, ht, pitch) == ref, (w, style, level)
+    print('[PASS] Full cells and partial tails at all six settings')
+
     print('ALL SOFT FOCUS VERIFICATION CHECKS PASSED!')
 
 

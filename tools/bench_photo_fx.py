@@ -54,10 +54,10 @@ def photo(rows):
     return bytes(out)
 
 
-def run(code, state, plane, rows, layout, data=b'', pool_limit=1 << 30, faces=(), count=True, rect=False):
+def run(code, state, plane, rows, layout, data=b'', pool_limit=1 << 30, faces=(), count=True, rect=False, setup=None):
     u = Uc(UC_ARCH_ARM, UC_MODE_THUMB)
     for base, size in ((CODE, 0x20000), (DATA, 0x100000), (CTX, 0x10000), (STACK - 0x10000, 0x10000),
-                       (PLANE, 0x1000000), (POOL, 0x400000), (0x100C0000, 0x10000), (0x10200000, 0x20000),
+                       (PLANE, (len(plane) + 4095) & ~4095), (POOL, 0x400000), (0x100C0000, 0x10000), (0x10200000, 0x20000),
                        (0xC18E0000, 0x10000), (0xC2590000, 0x10000)):
         u.mem_map(base, size)
     u.mem_write(CODE, code)
@@ -119,6 +119,8 @@ def run(code, state, plane, rows, layout, data=b'', pool_limit=1 << 30, faces=()
     u.reg_write(UC_ARM_REG_SP, STACK - 0x100)
     u.reg_write(UC_ARM_REG_LR, STOP | 1)
     u.reg_write(UC_ARM_REG_R0, CALL)
+    if setup:
+        setup(u)
     u.emu_start(CODE | 1, STOP)
     return bytes(u.mem_read(PLANE, len(plane))), total[0], struct.unpack('<I', u.mem_read(STATE + 12, 4))[0]
 
@@ -132,26 +134,49 @@ def payload(name, ref=None):
     return module.CODE
 
 
+def grain_data(ref):
+    """Older payloads take raw levels and steps instead of packed tables."""
+    if ref:
+        host = subprocess.check_output(['git', 'show', f'{ref}:src/z30_extensions/host/film_grain.py'], cwd=ROOT)
+        if b'def payload_data(' not in host:
+            return grain_host.data_blob()
+    return grain_host.payload_data()
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--ref', default='HEAD', help='commit of the payloads to compare with')
     args = parser.parse_args()
+    packed, old_grain = grain_data(None), grain_data(args.ref)
+    # Before rectangle support the callback expected whole rows, even with a LUT.
+    rect_capable = {name: b'PIPE_ANY_SHAPE' in subprocess.check_output(
+        ['git', 'show', f'{args.ref}:modules/{name}/{name}.c'], cwd=ROOT) for name in ('soft_focus', 'film_grain')}
     rows = 256
     plane = photo(rows)
     boxes = ((200, 16, 100, 28), (520, 15, 90, 24))
     cases = [(f'soft focus {n} level {lv}', 'soft_focus', (s, 0, lv, 0), ('par', 'pipe'), {})
              for s, n in ((1, 'white'), (2, 'black')) for lv in (0, 1, 2)]
-    cases += [(f'film grain {s}/{lv}', 'film_grain', (s, 0, lv, 0), ('data', 'par', 'pipe'), dict(data=grain_host.data_blob()))
+    cases += [(f'film grain {s}/{lv}', 'film_grain', (s, 0, lv, 0), ('data', 'par', 'pipe'), dict(data=packed))
               for s, lv in ((1, 0), (2, 3))]
     cases += [(f'skin level {lv}{t}', 'skin_soften', (lv, 0, 0, 0), ('par',), dict(faces=boxes, pool_limit=lim))
               for lv, t, lim in ((1, '', 1 << 30), (2, '', 1 << 30), (3, '', 1 << 30), (3, ' (small pool)', 0x5000))]
     cases += [(f'{label} rectangles', name, state, layout, dict(extra, rect=True))
               for label, name, state, layout, extra in cases if name != 'skin_soften' and state[2] in (1, 3)]
     failed = False
+    strips = {}
     for label, name, state, layout, extra in cases:
-        old, n0, c0 = run(payload(name, args.ref), state, plane, rows, layout, **dict(extra, rect=False))
+        baseline = dict(extra)
+        if extra.get('rect') and not rect_capable[name]:
+            baseline['rect'] = False
+        if name == 'film_grain':
+            baseline['data'] = old_grain
+        old, n0, c0 = run(payload(name, args.ref), state, plane, rows, layout, **baseline)
         new, n1, c1 = run(payload(name), state, plane, rows, layout, **extra)
         same = old == new and c0 == c1 == 1 and new != plane
+        if extra.get('rect'):
+            same &= new == strips[name, state]
+        else:
+            strips[name, state] = new
         failed |= not same
         px = len(plane)
         print(f'{label:28} {"same bytes" if same else f"DIFFERENT ({c0}, {c1})":12} '

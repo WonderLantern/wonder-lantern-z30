@@ -17,7 +17,7 @@ and highlights. Pixel change: ((level - 32) * step + 8) >> 4, added with signed
 saturation. Each photo picks a seed; every 256x256 region of the image takes its
 own row and column phase in the field so the tile does not repeat visibly.
 
-data_blob() is the table the camera code reads; grain_plane() is the pixel
+payload_data() packs data_blob() for the camera; grain_plane() is the pixel
 contract the ARM payload (modules/film_grain) must match byte for byte
 (tools/verify_film_grain.py).
 """
@@ -124,6 +124,19 @@ def data_blob():
         if len(_BLOB) != DATA_BYTES:
             raise AssertionError('film grain table layout')
     return _BLOB
+
+
+def payload_data():
+    """Pack signed 4x noise pairs for SXTB16 and 4x steps for MLA without growing the tables."""
+    data = bytearray(data_blob())
+    for i in range(LUTS_OFFSET):
+        # SXTB16 sign extends within each halfword. A negative low lane therefore
+        # contributes +65536 to the packed integer. Cancel it in the high lane.
+        borrow = int(bool(i & 2) and data[i - 2] >= 128)
+        data[i] = (4 * (data[i] - 32) - borrow) & 255
+    for i in range(LUTS_OFFSET, DATA_BYTES):
+        data[i] *= 4
+    return bytes(data)
 
 
 def _sat(v):

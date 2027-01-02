@@ -1411,9 +1411,9 @@ class ModSdkEndToEndTests(unittest.TestCase):
         self.assertEqual(rep['jpeg_builtins'], [])
         result, base = self._tail_bases(cam, rep)['PHOTO_FX.PAT']
         self.assertEqual(result, 1)
-        # wl_mod_init computed host.film_grain.data_blob() byte for byte.
+        # wl_mod_init computed host.film_grain.payload_data() byte for byte.
         tail = bytes(cam.read_mem(base, len(blob)))
-        data = grain_host.data_blob()
+        data = grain_host.payload_data()
         at_data = tail.find(data[:4096])
         self.assertGreaterEqual(at_data, 0)
         self.assertEqual(tail[at_data:at_data + len(data)], data)

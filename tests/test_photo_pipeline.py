@@ -205,6 +205,12 @@ class PipelineTest(unittest.TestCase):
                     self.assertEqual(y1, _reference(y0, c0, rows, 1)[0])
                     self.assertEqual(c1, c0)
                     self.assertEqual(out['word'](pipe.A_STRIP), step)
+            # The worker wakes inside the first claim. It can take the
+            # remaining claims but cannot steal part of the current one.
+            out = self.run_chain(1, 45, wake_at=2)
+            y0, y1 = out['y']
+            self.assertEqual(y1, _reference(y0, out['c'][0], 45, 1)[0])
+            self.assertEqual(out['word'](pipe.A_RESULT), 2)
         # A stage that needs the chroma keeps the usual strips.
         with mock.patch.object(pipe, 'MAIN_ROWS', 16):
             self.assertEqual(self.run_chain(1, 21)['word'](pipe.A_STRIP), pipe.PIPE_ROWS)

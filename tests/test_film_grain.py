@@ -48,6 +48,16 @@ class HostReferenceTest(unittest.TestCase):
                 out |= max(0, min(255, ((v >> s) & 255) + delta)) << s
             self.assertEqual(out, host.grain_word(v, n, table), hex(v))
 
+    def test_packed_pairs_cancel_sign_extension_for_every_field_word(self):
+        raw, packed = host.data_blob(), host.payload_data()
+        self.assertEqual(len(packed), host.DATA_BYTES)
+        self.assertEqual(packed[host.LUTS_OFFSET:], bytes(4 * step for step in raw[host.LUTS_OFFSET:]))
+        for i in range(0, host.LUTS_OFFSET, 4):
+            for j in (i, i + 1):
+                lo, hi = ((packed[pos] ^ 128) - 128 for pos in (j, j + 2))
+                pair = (lo & 65535) + (hi << 16)
+                self.assertEqual(pair, 4 * ((raw[j] - 32) + ((raw[j + 2] - 32) << 16)))
+
     def test_strength_order_starts_at_the_default(self):
         self.assertEqual(host.STRENGTH_ORDER, (3, 4, 5, 6, 1, 2))
         self.assertEqual(len(host.data_blob()), host.DATA_BYTES)

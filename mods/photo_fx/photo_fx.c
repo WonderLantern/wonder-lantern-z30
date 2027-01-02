@@ -95,7 +95,7 @@ __attribute__((optimize("no-tree-loop-distribute-patterns"))) void *memset(void 
     return dst;
 }
 
-/* ---- film grain tables (host/film_grain.py data_blob, built at init) ------------- */
+/* ---- film grain tables (host/film_grain.py payload_data, built at init) ------------- */
 
 #define GRAIN_EDGE 256u
 #define GRAIN_FIELD 65536u
@@ -132,7 +132,7 @@ static void grain_row(int16_t *out, uint32_t row, const int8_t *k) {
     }
 }
 
-/* 256 x 256 levels 0..63 (32 = no change); vertical pass over a ring of 8 rows. */
+/* 256 x 256 signed noise samples (packed for SXTB16); vertical pass over a ring of 8 rows. */
 static void grain_field(uint8_t *out, const int8_t *k) {
     static int16_t ring[8][GRAIN_EDGE];
     for (uint32_t d = 0; d < 7u; ++d) {
@@ -153,12 +153,15 @@ static void grain_field(uint8_t *out, const int8_t *k) {
             int32_t level = (n * k[3] + 8192) >> 14;
             if (level < -31) level = -31;
             if (level > 31) level = 31;
-            out[(y << 8) | x] = (uint8_t)(level + 32);
+            /* Compensate the low halfword sign extension in the packed multiply. */
+            uint32_t i = (y << 8) | x;
+            int32_t borrow = (x & 2u) && out[i - 2u] >= 128u;
+            out[i] = (uint8_t)(4 * level - borrow);
         }
     }
 }
 
-/* [strength 1..6][main, preview]: step 0..20 for each sum of four luma bytes. */
+/* [strength 1..6][main, preview]: 4x step for each sum of four luma bytes. */
 static void grain_luts(uint8_t *out, const uint8_t *gain) {
     for (uint32_t strength = 1; strength <= GRAIN_STRENGTHS; ++strength) {
         for (uint32_t preview = 0; preview < 2u; ++preview) {
@@ -166,7 +169,7 @@ static void grain_luts(uint8_t *out, const uint8_t *gain) {
                 uint32_t y = s >> 2, k = y >> 5, f = y & 31u;
                 uint32_t q8 = (gain[k] * (32u - f) + gain[k + 1u] * f + 16u) >> 5;
                 uint32_t scaled = q8 * (strength + 1u);
-                *out++ = (uint8_t)(preview ? (scaled * 5u + 256u) >> 9 : (scaled + 32u) >> 6);
+                *out++ = (uint8_t)(4u * (preview ? (scaled * 5u + 256u) >> 9 : (scaled + 32u) >> 6));
             }
         }
     }
